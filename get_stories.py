@@ -84,26 +84,32 @@ def format_published_date(parsed_date) -> str:
 
 
 def fetch_full_content(article_url: str) -> str:
-    """Fetch full article content using BeautifulSoup to extract articleContainer."""
+    """Fetch the article body from the current or older page layout."""
     try:
         response = SESSION.get(article_url, timeout=30)
         response.raise_for_status()
-        soup = BeautifulSoup(response.content, 'html.parser')
-
-        # Find the article content in articleContainer div
-        article_container = soup.find('div', class_='articleContainer')
-        if article_container:
-            paragraphs = [
-                p.get_text().strip()
-                for p in article_container.find_all('p')
-                if p.get_text().strip() and not is_link_only(p)
-            ]
-            return clean_content('\n\n'.join(paragraphs))
-
-        return ""
-    except Exception as e:
+    except requests.RequestException as e:
         print(f"Error fetching {article_url}: {e}")
         return ""
+
+    soup = BeautifulSoup(response.content, "html.parser")
+    article_container = soup.select_one("#dataContent") or soup.find(
+        "div", class_="articleContainer"
+    )
+    if not article_container:
+        print(f"Could not find article content in {article_url}")
+        return ""
+
+    paragraphs = [
+        element.get_text().strip()
+        for element in article_container.find_all(["p", "h2", "h3", "h4"])
+        if element.get_text().strip()
+        and (element.name != "p" or not is_link_only(element))
+    ]
+    content = clean_content("\n\n".join(paragraphs))
+    if not content:
+        print(f"No article text found in {article_url}")
+    return content
 
 
 def is_link_only(paragraph) -> bool:
@@ -160,7 +166,15 @@ def scrape_category(category_slug: str, feed_url: str, stories: dict) -> bool:
     if existing:
         if category_slug not in existing["feed_categories"]:
             existing["feed_categories"].append(category_slug)
-        print(f"  Already saved; skipping download")
+        if not existing.get("content") or existing["content"].strip() == existing.get("summary", "").strip():
+            content_text = fetch_full_content(article_data["link"])
+            if content_text:
+                existing["content"] = content_text
+                print(f"  Replaced summary with full content ({len(content_text)} chars)")
+            else:
+                print("  Full content unavailable; keeping saved text")
+        else:
+            print(f"  Already saved; skipping download")
         return True
 
     # Fetch full content
